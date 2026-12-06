@@ -381,22 +381,23 @@ JointState JointStateInterpolator::interpolate(double time)
                 interp_result.timestamp = time;
 
                 // Cubic interpolation for pos and vel
-                double t = (time - start_state.timestamp) / (end_state.timestamp - start_state.timestamp);
+                double duration = end_state.timestamp - start_state.timestamp;
+                double t = (time - start_state.timestamp) / duration;
                 double t2 = t * t;
                 double t3 = t2 * t;
                 double pos_a = 2 * t3 - 3 * t2 + 1;
                 double pos_b = t3 - 2 * t2 + t;
                 double pos_c = -2 * t3 + 3 * t2;
                 double pos_d = t3 - t2;
-                interp_result.pos =
-                    pos_a * start_state.pos + pos_b * start_state.vel + pos_c * end_state.pos + pos_d * end_state.vel;
+                interp_result.pos = pos_a * start_state.pos + pos_b * duration * start_state.vel +
+                                    pos_c * end_state.pos + pos_d * duration * end_state.vel;
 
                 double vel_a = 6 * t2 - 6 * t;
                 double vel_b = 3 * t2 - 4 * t + 1;
                 double vel_c = -6 * t2 + 6 * t;
                 double vel_d = 3 * t2 - 2 * t;
-                interp_result.vel =
-                    vel_a * start_state.pos + vel_b * start_state.vel + vel_c * end_state.pos + vel_d * end_state.vel;
+                interp_result.vel = (vel_a * start_state.pos + vel_c * end_state.pos) / duration +
+                                    vel_b * start_state.vel + vel_d * end_state.vel;
                 return interp_result;
             }
         }
@@ -405,6 +406,7 @@ JointState JointStateInterpolator::interpolate(double time)
             throw std::runtime_error("Interpolation failed");
         }
     }
+    throw std::runtime_error("Unsupported interpolation method: " + method_);
 }
 
 std::string JointStateInterpolator::to_string()

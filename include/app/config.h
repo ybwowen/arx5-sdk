@@ -27,11 +27,19 @@ class RobotConfig
     double gripper_width;        // m, fully opened: gripper_width, fully closed: 0
     double gripper_open_readout; // fully-opened gripper motor readout. Should be calibrated using
                                  // python/examples/calibrate.py
+    // Optional [closed, open] motor readouts in one continuous branch. When set,
+    // feedback and commands are mapped through these endpoints and the power-cycle
+    // 2*pi branch is recovered automatically.
+    std::vector<double> gripper_limits_override;
+    double gripper_limits_tolerance = 0.05;
     int joint_dof;
     std::vector<int> motor_id;
     std::vector<MotorType> motor_type;
+    // motor VMAX / DM_V_MAX per joint (see motor_protocol_velocity_command); 1 = the motor unpacks over DM_V_MAX
+    VecDoF joint_velocity_feedback_scale;
     int gripper_motor_id;
     MotorType gripper_motor_type; // Set to MotorType::NONE if the robot does not have a gripper
+    double gripper_velocity_feedback_scale;
 
     // Will be used in inverse dynamics calculation.
     // Please change it to other values if the robot arm is not placed on the ground.
@@ -54,11 +62,34 @@ class RobotConfig
           joint_vel_max(joint_vel_max), joint_torque_max(joint_torque_max), ee_vel_max(ee_vel_max),
           gripper_vel_max(gripper_vel_max), gripper_torque_max(gripper_torque_max), gripper_width(gripper_width),
           gripper_open_readout(gripper_open_readout), joint_dof(joint_dof), motor_id(motor_id), motor_type(motor_type),
-          gripper_motor_id(gripper_motor_id), gripper_motor_type(gripper_motor_type), gravity_vector(gravity_vector),
+          joint_velocity_feedback_scale(VecDoF::Ones(joint_dof)), gripper_motor_id(gripper_motor_id),
+          gripper_motor_type(gripper_motor_type), gripper_velocity_feedback_scale(1.0), gravity_vector(gravity_vector),
           base_link_name(base_link_name), eef_link_name(eef_link_name), urdf_path(urdf_path)
     {
     }
 };
+
+// Empty when the velocity feedback scales are usable: one finite positive value per joint, 1 on every non-DM motor
+// (EC velocity is not rescaled on send, so any other value would make read and sent units disagree), and a finite
+// positive gripper scale.
+inline std::string velocity_feedback_scales_error(const RobotConfig &config)
+{
+    const VecDoF &s = config.joint_velocity_feedback_scale;
+    if (config.motor_type.size() != static_cast<size_t>(config.joint_dof))
+        return "motor_type must contain one entry per joint";
+    if (s.size() != config.joint_dof || !s.allFinite() || (s.array() <= 0.0).any())
+        return "joint_velocity_feedback_scale must contain one finite positive value per joint";
+    for (int i = 0; i < config.joint_dof; i++)
+    {
+        const MotorType t = config.motor_type[i];
+        const bool dm = t == MotorType::DM_J4310 || t == MotorType::DM_J4340 || t == MotorType::DM_J8009;
+        if (!dm && s[i] != 1.0)
+            return "joint_velocity_feedback_scale must be 1 on non-DM motors (joint " + std::to_string(i) + ")";
+    }
+    if (!std::isfinite(config.gripper_velocity_feedback_scale) || config.gripper_velocity_feedback_scale <= 0.0)
+        return "gripper_velocity_feedback_scale must be finite and positive";
+    return "";
+}
 
 class RobotConfigFactory
 {
@@ -97,7 +128,7 @@ class RobotConfigFactory
         configurations["X5"] = std::make_shared<RobotConfig>(
             "X5",                                                          // robot_model
             (VecDoF(6) << -3.14, -0.05, -0.1, -1.6, -1.57, -2).finished(), // joint_pos_min
-            (VecDoF(6) << 2.618, 3.50, 3.20, 1.55, 1.57, 2).finished(),    // joint_pos_max
+            (VecDoF(6) << 2.618, 3.60, 3.20, 1.615, 1.57, 2).finished(),   // joint_pos_max
             (VecDoF(6) << 5.0, 5.0, 5.5, 5.5, 5.0, 5.0).finished(),        // joint_vel_max
             (VecDoF(6) << 30.0, 40.0, 30.0, 15.0, 10.0, 10.0).finished(),  // joint_torque_max
             (Pose6d() << 0.6, 0.6, 0.6, 1.8, 1.8, 1.8).finished(),         // ee_vel_max
@@ -116,6 +147,10 @@ class RobotConfigFactory
             "eef_link",                                                       // eef_link_name
             model_dir + "/X5.urdf"                                            // urdf_path
         );
+        // The X5's DM_J4310 joints unpack velocity over +-30 rad/s (11-26: SDK-read J4-J6 velocity 1.50 x d/dt q, the
+        // motor applies 0.64 of a sent velocity). Gripper (also DM) not measured yet: kept at 1.
+        configurations["X5"]->joint_velocity_feedback_scale =
+            (VecDoF(6) << 1.0, 1.0, 1.0, 30.0 / 45.0, 30.0 / 45.0, 30.0 / 45.0).finished();
         configurations["X5_umi"] = std::make_shared<RobotConfig>(
             "X5_umi",                                                      // robot_model
             (VecDoF(6) << -3.14, -0.05, -0.1, -1.6, -1.57, -2).finished(), // joint_pos_min
@@ -264,6 +299,21 @@ class ControllerConfig
     //       X5 cannot be kept in the air.
     std::string interpolation_method; // "linear" or "cubic" (cubic is not well supported yet)
     double default_preview_time;      // The default value for preview time if the command has 0 timestamp
+    // Coulomb friction feedforward (common.h coulomb_friction_torque), off by default. Set the coefficients one joint
+    // at a time with set_friction_coulomb: passing numpy arrays into the binding crashes under numpy 2.
+    bool friction_compensation = false;
+    VecDoF friction_coulomb;                    // N*m per joint
+    double friction_transition_velocity = 0.05; // rad/s; the 11-24 fit starts at 0.05, and a smaller value turns
+                                                // velocity-reading noise at rest (~0.01-0.05 rad/s) into full pushes
+
+    void set_friction_coulomb(int joint, double coulomb)
+    {
+        if (joint < 0 || joint >= friction_coulomb.size())
+            throw std::out_of_range("friction_coulomb joint index out of range");
+        if (!std::isfinite(coulomb) || coulomb < 0.0)
+            throw std::invalid_argument("friction_coulomb must be finite and non-negative (N*m)");
+        friction_coulomb[joint] = coulomb;
+    }
 
     ControllerConfig(std::string controller_type, VecDoF default_kp, VecDoF default_kd, double default_gripper_kp,
                      double default_gripper_kd, int over_current_cnt_max, double controller_dt,
@@ -274,7 +324,7 @@ class ControllerConfig
           over_current_cnt_max(over_current_cnt_max), controller_dt(controller_dt),
           gravity_compensation(gravity_compensation), background_send_recv(background_send_recv),
           shutdown_to_passive(shutdown_to_passive), interpolation_method(interpolation_method),
-          default_preview_time(default_preview_time)
+          default_preview_time(default_preview_time), friction_coulomb(VecDoF::Zero(default_kp.size()))
     {
     }
 };

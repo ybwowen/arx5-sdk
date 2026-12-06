@@ -6,6 +6,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -77,6 +79,100 @@ struct JointState
     VecDoF &get_torque_ref()
     {
         return torque;
+    }
+};
+
+// Coulomb friction feedforward per joint: c_i * tanh(v_i / v_t). The rig's friction is flat from 0.05 to 0.8 rad/s
+// (sysid 2026-11-24), so there is no viscous term; tanh fades it out below v_t so a resting joint gets no push.
+inline void validate_coulomb_friction(const VecDoF &coulomb, double transition_velocity, int joint_dof)
+{
+    if (coulomb.size() != joint_dof || !coulomb.allFinite() || (coulomb.array() < 0.0).any())
+        throw std::invalid_argument("friction_coulomb must hold one finite non-negative value (N*m) per joint");
+    if (!std::isfinite(transition_velocity) || transition_velocity <= 0.0)
+        throw std::invalid_argument("friction_transition_velocity must be finite and positive (rad/s)");
+}
+
+inline VecDoF coulomb_friction_torque(const VecDoF &velocity, const VecDoF &coulomb, double transition_velocity)
+{
+    return coulomb.cwiseProduct((velocity / transition_velocity).array().tanh().matrix());
+}
+
+// DM motor velocity units: the SDK packs DM velocity over +-DM_V_MAX (45 rad/s) while a motor may unpack over its own
+// VMAX (30 rad/s on the X5's DM_J4310 joints, measured 11-26). velocity_feedback_scale = motor VMAX / DM_V_MAX:
+// read joint velocity = readout * scale, sent DM velocity = joint velocity / scale. EC motors are not rescaled on send.
+// (Same mechanism as the vendored flash-aloha SDK.)
+// A non-finite velocity is sent as 0 (no velocity drive): this runs in the 500 Hz send loop, where an exception would
+// terminate the process mid-cycle. The scale itself is checked once, when the controller is built.
+inline double motor_protocol_velocity_command(MotorType motor_type, double joint_velocity, double velocity_feedback_scale)
+{
+    if (!std::isfinite(joint_velocity))
+        return 0.0;
+    if (motor_type == MotorType::DM_J4310 || motor_type == MotorType::DM_J4340 || motor_type == MotorType::DM_J8009)
+        return joint_velocity / velocity_feedback_scale;
+    return joint_velocity;
+}
+
+inline double joint_velocity_from_motor(double motor_velocity_readout, double velocity_feedback_scale)
+{
+    return motor_velocity_readout * velocity_feedback_scale;
+}
+
+// Gripper (a DM motor): width velocity (m/s) <-> motor velocity, motor_span = motor readout from closed to open
+// (gripper_open_readout, or the signed gripper_limits_override span).
+inline double gripper_motor_velocity_command(double gripper_velocity, double gripper_width, double motor_span,
+                                             double velocity_feedback_scale)
+{
+    if (!std::isfinite(gripper_velocity))
+        return 0.0;
+    return gripper_velocity / gripper_width * motor_span / velocity_feedback_scale;
+}
+
+inline double gripper_velocity_from_motor(double motor_velocity_readout, double gripper_width, double motor_span,
+                                          double velocity_feedback_scale)
+{
+    return motor_velocity_readout * velocity_feedback_scale / motor_span * gripper_width;
+}
+
+// Gripper stall guard (the upstream direction fix). Above gripper_torque_max / 2 the SDK keeps the previous gripper
+// command when the new one moves further INTO the measured torque: a squeeze freezes closing, jaws pushed open freeze
+// opening. The motor torque reading is signed in motor angle, so the guard needs the motor's open direction: the
+// sign of (open - closed) of gripper_limits_override when it is set, else of gripper_open_readout. The old test
+// assumed the angle grows when opening and, on a reversed calibration, froze OPENING during a squeeze.
+inline double gripper_open_direction(const std::vector<double> &limits_override, double open_readout)
+{
+    if (limits_override.size() == 2)
+        return limits_override[1] - limits_override[0] >= 0.0 ? 1.0 : -1.0;
+    return open_readout >= 0.0 ? 1.0 : -1.0;
+}
+
+// True when a gripper command change delta_pos (m; positive opens) must be held back under torque gripper_torque.
+inline bool gripper_cmd_blocked(double gripper_torque, double open_direction, double delta_pos)
+{
+    const double blocked = gripper_torque * open_direction > 0.0 ? 1.0 : -1.0; // 1: opening blocked, -1: closing
+    return delta_pos * blocked > 0.0;
+}
+
+// What one control cycle used and sent: the feedback the torque terms were computed from, the gravity and friction
+// terms, and the per-joint gains / targets / torques given to the motors (after clipping).
+struct ControlCycleTelemetry
+{
+    std::uint64_t sequence = 0;
+    double timestamp = 0.0; // controller time (s) when the cycle computed its command
+    VecDoF control_joint_position;
+    VecDoF control_joint_velocity;
+    VecDoF gravity_torque;
+    VecDoF friction_torque;
+    VecDoF final_motor_kp;
+    VecDoF final_motor_kd;
+    VecDoF final_joint_position_command;
+    VecDoF final_joint_velocity_command;
+    VecDoF final_joint_torque_command;
+    explicit ControlCycleTelemetry(int dof)
+        : control_joint_position(VecDoF::Zero(dof)), control_joint_velocity(VecDoF::Zero(dof)),
+          gravity_torque(VecDoF::Zero(dof)), friction_torque(VecDoF::Zero(dof)), final_motor_kp(VecDoF::Zero(dof)),
+          final_motor_kd(VecDoF::Zero(dof)), final_joint_position_command(VecDoF::Zero(dof)),
+          final_joint_velocity_command(VecDoF::Zero(dof)), final_joint_torque_command(VecDoF::Zero(dof))
+    {
     }
 };
 

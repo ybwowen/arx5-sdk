@@ -28,6 +28,9 @@ class Arx5JointController : public Arx5ControllerBase
 
     void set_joint_traj(std::vector<JointState> new_traj);
 
+    std::tuple<int, VecDoF> multi_trial_ik(Pose6d target_pose_6d, VecDoF current_joint_pos,
+                                           int additional_trial_num = 5);
+
     // Only works when background_send_recv is disabled
     void send_recv_once();
     void recv_once();

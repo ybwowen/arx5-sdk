@@ -1,0 +1,94 @@
+# ==========================================================================
+# ARX X5 Gripper Admittance Assist – Parameter Configuration
+# ==========================================================================
+# All parameters have built-in defaults in AdmittanceParams.
+# Override only the values you want to change.
+#
+# Usage:
+#   python gripper_admittance_assist.py X5 can0 --params admittance_params.yaml
+#
+# To generate a fresh file with all defaults:
+#   python gripper_admittance_assist.py X5 can0 --save-params admittance_params.yaml
+# ==========================================================================
+
+# ---- Admittance model ----------------------------------------------------
+# M * x_ddot + D * x_dot = k_assist * tau_ext
+#
+# virtual_mass (kg):  Larger → heavier feel, more smoothing.
+#   0.02 = very light (may oscillate), 0.10 = recommended, 0.50 = heavy
+virtual_mass: 0.10
+
+# base_damping (Nm·s/m):  Steady-state speed = k_assist * tau / D.
+#   0.2 = very sensitive, 1.0 = moderate, 2.0 = sluggish
+base_damping: 1.0
+
+# min_damping (Nm·s/m):  Floor value for adaptive damping.
+#   Prevents D from going too low when force is large.
+min_damping: 0.2
+
+# damping_decay_alpha (Nm⁻¹):  Controls how fast damping drops with force.
+#   D_adaptive = D_base * exp(-α * |τ_ext|) + D_min
+#   2.0 = gentle, 5.0 = moderate, 10.0 = aggressive
+damping_decay_alpha: 5.0
+
+# assist_ratio:  Multiplier on external torque.  Equivalent to reducing
+#   effective damping by this factor.
+#   1.0 = no assist, 2.0 = moderate, 3.0 = strong
+assist_ratio: 2.0
+
+# ---- Dead zone & friction ------------------------------------------------
+# torque_dead_zone (Nm):  Suppress sensor noise / zero-drift / spring bias.
+#   Must be larger than the resting torque when gripper is untouched.
+#   0.02 = too small (drift), 0.05 = moderate, 0.08 = safe for most grippers
+torque_dead_zone: 0.05
+
+# coulomb_friction (Nm):  Compensate gripper mechanism friction.
+#   Measure by slowly moving gripper and reading average torque.
+#   0.0 = no compensation, 0.08 = typical, 0.15 = high friction
+coulomb_friction: 0.08
+
+# ---- Contact handling ----------------------------------------------------
+# contact_torque_threshold (Nm):  Above this, gripper is considered in
+#   contact with an object (closing direction).
+#   0.3 = light objects, 0.5 = moderate, 1.0 = heavy objects
+contact_torque_threshold: 0.5
+
+# contact_damping_multiplier:  Damping boost when contact detected.
+#   Prevents crushing / chattering.
+#   3.0 = mild, 5.0 = moderate, 10.0 = very cautious
+contact_damping_multiplier: 5.0
+
+# ---- Velocity / position limits ------------------------------------------
+# max_gripper_vel (m/s):  Must not exceed RobotConfig.gripper_vel_max.
+max_gripper_vel: 0.30
+
+# ---- Inner PD loop gains (gripper only) ----------------------------------
+# gripper_kp:  Position loop stiffness.
+#   3.0 = soft tracking, 5.0 = moderate, 10.0 = stiff
+gripper_kp: 5.0
+
+# gripper_kd:  Position loop damping.
+#   0.1 = underdamped, 0.3 = moderate, 0.5 = overdamped
+gripper_kd: 0.3
+
+# ---- Arm joint gains in teach mode ---------------------------------------
+# arm_kp_scale:  Scale factor on default arm kp.
+#   0.0 = fully compliant (damping only), 0.5 = light holding
+arm_kp_scale: 0.0
+
+# arm_kd_scale:  Scale factor on default arm kd.
+#   0.05 = very light damping, 0.1 = easy to push, 0.5 = heavy
+arm_kd_scale: 0.1
+
+# ---- Low-pass filter on torque -------------------------------------------
+# torque_filter_alpha:  EMA coefficient.  1.0 = no filter, 0.0 = frozen.
+#   0.05 = heavy filtering (slow), 0.15 = moderate, 0.5 = light
+torque_filter_alpha: 0.15
+
+# ---- Logging -------------------------------------------------------------
+# print_interval:  Print state every N cycles (0 = disable).
+print_interval: 10
+
+# ---- Control loop --------------------------------------------------------
+# loop_dt (s):  Must match or exceed controller_dt (0.002 s = 500 Hz).
+loop_dt: 0.002

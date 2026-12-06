@@ -21,6 +21,12 @@ Arx5JointController::Arx5JointController(std::string model, std::string interfac
 {
 }
 
+std::tuple<int, VecDoF> Arx5JointController::multi_trial_ik(Pose6d target_pose_6d, VecDoF current_joint_pos,
+                                                            int additional_trial_num)
+{
+    return solve_multi_trial_ik(target_pose_6d, current_joint_pos, additional_trial_num);
+}
+
 void Arx5JointController::set_joint_cmd(JointState new_cmd)
 {
     JointState current_joint_state = get_joint_state();
@@ -88,6 +94,10 @@ void Arx5JointController::send_recv_once()
 
 void Arx5JointController::calibrate_gripper()
 {
+    if (gripper_compensation_enabled_)
+        throw std::runtime_error(
+            "calibrate_gripper resets the motor zero and is disabled while gripper_limits_override is active; "
+            "remove the override and regenerate both endpoints first");
     bool prev_running = background_send_recv_running_;
     background_send_recv_running_ = false;
     sleep_us(1000);
